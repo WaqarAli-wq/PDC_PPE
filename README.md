@@ -2,6 +2,31 @@
 
 PDC Lab semester project. It runs the FYP PPE pipeline (YOLOv8 + ByteTrack + pose) on several CPU cores at once.
 
+## Where PDC is used
+
+The original program ran three AI models one after another on every video frame. This project splits that work between
+several CPU cores of one computer, using a main process and worker processes. The main file is
+[`src/parallel.py`](src/parallel.py). The serial version, for comparison, is `process_frame` in
+[`src/tracker.py`](src/tracker.py).
+
+| No. | PDC idea | What it does here | Code |
+|---|---|---|---|
+| 1 | **Creating the worker processes** | Starts one separate process per core. Processes avoid the Python lock (GIL), which lets only one thread run Python code at a time. | [src/parallel.py, line 129](src/parallel.py#L129) |
+| 2 | **Core pinning (CPU affinity)** | Fixes each worker to its own physical core, so workers do not compete for the same one. | [src/parallel.py, line 27](src/parallel.py#L27) |
+| 3 | **Task parallelism** | Finding people and finding PPE are two different tasks on the same frame, so two workers can do them at the same time. | [src/parallel.py, line 166](src/parallel.py#L166) |
+| 4 | **Data parallelism** | The pose check is the same job on different data: one task for each person in the frame. | [src/parallel.py, line 208](src/parallel.py#L208) |
+| 5 | **Pipeline parallelism** | The next frames start before the current one is finished, so cores do not wait. | [src/ui/worker.py, line 143](src/ui/worker.py#L143) |
+| 6 | **Shared task queue (load balancing)** | All tasks go into one shared queue, and the next free worker takes the next task (producer-consumer). | [src/parallel.py, line 52](src/parallel.py#L52) |
+| 7 | **Shared memory** | Each frame is written once to shared memory, and the workers read it from there. | [src/parallel.py, line 85](src/parallel.py#L85) |
+| 8 | **Mutual exclusion (lock)** | A lock lets only one thread change the list of unfinished frames at a time, which prevents a race condition. | [src/parallel.py, line 176](src/parallel.py#L176) |
+| 9 | **Synchronization (join)** | SAFE or VIOLATION is decided only when all results of the frame have arrived. | [src/parallel.py, line 217](src/parallel.py#L217) |
+| 10 | **Keeping the frames in order** | Workers can finish in any order, so early results wait until the tracker needs them. | [src/parallel.py, line 200](src/parallel.py#L200) |
+| 11 | **Resource allocation** | Two videos running side by side get separate cores. If too few are free, the second one waits. | [src/parallel.py, line 246](src/parallel.py#L246) |
+| 12 | **Speedup and efficiency** | The benchmark calculates speedup = T1 / Tp and efficiency = speedup / number of cores. | [bench.py, line 96](bench.py#L96) |
+
+The correctness test, [`tests/test_parallel.py`](tests/test_parallel.py), checks that the parallel version gives exactly
+the same results as the serial one. This is parallel computing on one computer; there is no network (distributed) part.
+
 ## Run
 
 1. Install Python 3.12, then the libraries: `pip install -r requirements.txt`
@@ -10,7 +35,7 @@ PDC Lab semester project. It runs the FYP PPE pipeline (YOLOv8 + ByteTrack + pos
    - `ppe.pt`: our own fine-tuned PPE model, available from the authors
 3. Double-click **Run SafeThread.bat**, or run `python app.py`
 
-To see where PDC is used, search the code for `# PDC`. The parts are numbered from 1 to 12.
+To find the PDC parts in the code, search for `# PDC`.
 
 **Show the speedup side by side**
 
@@ -52,16 +77,6 @@ python tests\test_parallel.py "path\to\video.mp4"
 frame --> person detection --> ByteTrack (in frame order) --> pose check per person --+
       \-> PPE detection (helmet + vest + gloves, one model run) ----------------------+--> fuse --> alert + UI
 ```
-
-| PDC idea | Where |
-|---|---|
-| Task parallelism | person and PPE detection of a frame run at the same time |
-| Data parallelism | one pose task per person; each camera or video has its own group of workers |
-| Pipeline parallelism | the next frames start before the current one is finished |
-| Load balancing | one shared task queue: a free core takes the next waiting task |
-| Shared memory | frames are written once and read by all workers |
-| Synchronization | fusion waits for the PPE, tracking and all pose results of the same frame |
-| Core pinning | each worker has its own physical core and 1 PyTorch thread |
 
 **Difference from the proposal:** the proposal had separate workers for helmet, vest and gloves. One model finds
 all three in a single run, so separate workers would repeat the same work three times. They are one task here.
