@@ -1,0 +1,16 @@
+# Only the code goes to GitHub
+/*
+!/.gitignore
+!/README.md
+!/requirements.txt
+!/app.py
+!/bench.py
+!/Run SafeThread.bat
+!/src/
+!/tests/
+__pycache__/
+*.pt
+*.mp4
+*.mov
+*.png
+*.jpg
